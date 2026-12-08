@@ -3,6 +3,8 @@ use emu198x_bus_sinclair_zx_spectrum::Ula;
 use emu198x_bus_sinclair_zx_spectrum::timing::{self, FrameTiming};
 use emu198x_sinclair_zx_spectrum_ula::{self as ula_engine, DELAY_TABLE_48K, UlaEngine};
 
+mod snapshot;
+
 /// Native TS2068 frame metadata, shared with the machine/runtime wiring.
 /// TS2068 Technical Manual §2.1.8.2/3: 14.112 MHz crystal and 262 lines.
 pub const TIMING_TS2068: FrameTiming = FrameTiming {
@@ -48,6 +50,7 @@ pub const TIMING_TS2068: FrameTiming = FrameTiming {
 /// library. The shared ULA engine renders the documented modes.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct TimexScld {
+    #[serde(with = "snapshot")]
     engine: UlaEngine,
     /// Port $FF value (video mode + hi-res colour + interrupt control).
     scld_reg: u8,
@@ -88,8 +91,8 @@ impl TimexScld {
 
     /// Reinstall the timing config after a snapshot restore.
     ///
-    /// `UlaEngine::config` is `#[serde(skip)]` and deserialises to the
-    /// 48K fallback. The SCLD serves both the PAL TC2048/TC2068
+    /// The saved engine state deserialises with the 48K fallback.
+    /// The SCLD serves both the PAL TC2048/TC2068
     /// (`CONFIG_TIMEX_PAL`) and the NTSC TS2068 (`CONFIG_TS2068`), which have
     /// different frame geometry, so the caller — which knows the model —
     /// supplies the config. The hi-res framebuffer width is a serialised
