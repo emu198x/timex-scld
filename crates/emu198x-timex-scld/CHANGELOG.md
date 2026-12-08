@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/emu198x/timex-scld/compare/emu198x-timex-scld-v0.2.1...emu198x-timex-scld-v0.3.0) - 2026-12-08
+
+### Dependencies
+
+- *(deps)* bump emu198x-sinclair-zx-spectrum-ula from 0.2.1 to 0.3.0
+
+### Fixed
+
+- [**breaking**] keep Timex snapshots readable with ULA 0.3
+
 ## [0.2.1](https://github.com/emu198x/timex-scld/compare/emu198x-timex-scld-v0.2.0...emu198x-timex-scld-v0.2.1) - 2026-11-03
 
 ### Fixed
