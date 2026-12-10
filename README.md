@@ -88,8 +88,7 @@ Timex machine.
 Every Emu198x chip shares one issue tracker, in the
 [emulator's repository](https://github.com/emu198x/emu198x/issues?q=is%3Aissue%20is%3Aopen%20label%3Achip%3Atimex-scld),
 where this chip's issues carry the `chip:timex-scld` label. This list was
-last checked against it on 10 December 2026. No open issue reports a
-defect in this crate. One known defect is recorded in the source instead:
+last checked against it on 10 December 2026.
 
 - **Memory contention over-charges after the first M-cycle.** The `/MREQT23`
   latch is computed but deliberately not wired into the contention gate.
@@ -98,6 +97,8 @@ defect in this crate. One known defect is recorded in the source instead:
   that and raised the ZXSpectrum4.net timing survey from 34 to 37 of 70, but
   it broke the floating bus, and the two cannot yet both be satisfied. The
   test that needs the fix is ignored as a "KNOWN DIVERGENCE".
+  The same term is missing from the Ferranti and Sinclair ULA crates.
+  ([emu198x#2658](https://github.com/emu198x/emu198x/issues/2658))
 
 ## Uncertainties
 
