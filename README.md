@@ -12,8 +12,9 @@ retro-computing emulators. The TC2048 and TS2068 use it.
 
 ## What it models
 
-The SCLD has the 48K's contention model and the documented video modes
-selected by port `$FF`:
+The SCLD holds the CPU clock for accesses to the display RAM, but not for
+port requests as the 48K's ULA does. It has the documented video modes selected
+by port `$FF`:
 
 - **Mode 0:** primary 256x192 bitmap with 8x8 attributes.
 - **Mode 1:** secondary 256x192 bitmap with 8x8 attributes.
@@ -69,15 +70,16 @@ and reject v17 rather than promise the old continuation.
 
 The crate has unit tests in its source and no test directory. The source
 cites the TS2068 Technical Manual for some of them; the rest name no source.
-The only emulator named is FUSE, for the port `$FE` value.
+
 
 | Area | Checked against |
 |---|---|
 | TS2068 frame metadata: 14.112 MHz crystal, 262 lines | *TS2068 Technical Manual*, sections 2.1.8.2 and 2.1.8.3 (cited on the constant) |
 | Frame period matches the hardware counter for PAL and NTSC | The engine's own counter; no outside source named |
-| Port `$FE` read, bits 7 and 5 as 0 | *TS2068 Technical Manual*, section 2.1.13.2, page 50; FUSE also returns `$5F` |
+| The CPU clock stops high for a contended memory access, and never while `/IORQ` is active | *TS2068 Technical Manual*, section 2.1.8.2 and Table 2.1.8-1; the counts and the wait in T1 of a port access are not in it, see below |
+| Port `$FE` read, bits 7 and 5 as 0 | *TS2068 Technical Manual*, section 2.1.13.2, page 50 |
 | Reattaching the timing configuration keeps the port `$FF` register | No source named |
-| A committed memory access suppresses contention | Smith, chapter 18; the test is `#[ignore]`d, see below |
+| A committed memory access suppresses contention | Smith, chapter 18, figure 18-15 |
 
 The source says the Timex "has boot and golden tests and no contention
 oracle at all". No test here compares the crate with a recording from a real
@@ -90,15 +92,7 @@ Every Emu198x chip shares one issue tracker, in the
 where this chip's issues carry the `chip:timex-scld` label. This list was
 last checked against it on 10 December 2026.
 
-- **Memory contention over-charges after the first M-cycle.** The `/MREQT23`
-  latch is computed but deliberately not wired into the contention gate.
-  Without it the gate re-arms after an access has committed and charges
-  every M-cycle past M1 a second full 8-T-state rotation. Wiring it in fixed
-  that and raised the ZXSpectrum4.net timing survey from 34 to 37 of 70, but
-  it broke the floating bus, and the two cannot yet both be satisfied. The
-  test that needs the fix is ignored as a "KNOWN DIVERGENCE".
-  The same term is missing from the Ferranti and Sinclair ULA crates.
-  ([emu198x#2658](https://github.com/emu198x/emu198x/issues/2658))
+None that I know of.
 
 ## Uncertainties
 
@@ -114,8 +108,13 @@ These are places where I don't know that the crate is right.
 - **Whether the SCLD shows a refresh or fetch artefact.** The documented
   Ferranti snow mechanism alone does not establish the result for this chip.
   ([emu198x#2519](https://github.com/emu198x/emu198x/issues/2519))
-- **I/O contention.** The 48K model counts FUSE's contention lookups. This
-  crate holds a level instead, because the Timex has no contention oracle.
+- **When the CPU clock is held.** The *TS2068 Technical Manual* (section
+  2.1.8.2) says the clock stops high while the CPU addresses the display RAM and
+  the video logic needs it. It doesn't say at which counts of a line that starts
+  and ends. The crate assumes the Ferranti 6C001's counts (Smith, chapter 18),
+  moved four pixels earlier because its fetches are modelled four pixels earlier.
+  It also holds T1 of a port access whose address is in the contended range. That
+  is an inference: no strobe is active yet, so the chip can only see the address.
 
 ## Not modelled
 
