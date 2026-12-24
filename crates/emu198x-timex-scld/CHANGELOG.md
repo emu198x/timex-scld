@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1](https://github.com/emu198x/timex-scld/compare/emu198x-timex-scld-v0.3.0...emu198x-timex-scld-v0.3.1) - 2026-12-24
+
+### Fixed
+
+- stop the Timex CPU clock only for display memory
+
 ## [0.3.0](https://github.com/emu198x/timex-scld/compare/emu198x-timex-scld-v0.2.1...emu198x-timex-scld-v0.3.0) - 2026-12-08
 
 ### Dependencies
