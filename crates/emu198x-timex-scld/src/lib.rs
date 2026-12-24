@@ -48,6 +48,23 @@ pub const TIMING_TS2068: FrameTiming = FrameTiming {
 /// not evidence of four additional documented hardware modes. Source:
 /// TS2068 Technical Manual Table 3.2.2-1 and §5.2.3 in the shared reference
 /// library. The shared ULA engine renders the documented modes.
+///
+/// # Contention
+///
+/// The CPU clock stops high when the CPU addresses the 16K of RAM that holds the
+/// display file while the video logic needs that RAM, and runs again once the
+/// video access is done (TS2068 Technical Manual §2.1.8.2 and Table 2.1.8-1). A
+/// port access is not an access to that RAM, so an active /IORQ is never held.
+///
+/// Two parts are not in the manual:
+///
+/// - In T1 of a port access no strobe is active yet, so the chip can only see the
+///   address. A port address in the contended range is held there. This is an
+///   inference.
+/// - The manual doesn't say at which counts of a line a wait starts and ends.
+///   Those are assumed from the Ferranti 6C001 (Chris Smith, *The ZX Spectrum
+///   ULA*, ch. 18 p. 192), moved four pixels earlier because the SCLD's fetches
+///   are modelled four pixels earlier.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct TimexScld {
     #[serde(with = "snapshot")]
@@ -128,59 +145,52 @@ impl Ula for TimexScld {
         // The contention window, read before `tick_rendering` advances
         // the counter — sixteen whole fetch cycles from the boundary, not
         // the fetch window `e.video` opens four pixels in. See
-        // `ula_engine::CONTENDED_PIXELS_PER_LINE`; the SCLD shares the
-        // Ferranti's fetch phase, so it shares the relationship.
+        // `ula_engine::CONTENDED_PIXELS_PER_LINE`.
         let contend_window =
             e.scan < ula_engine::CONTENDED_LINES && e.pixel < ula_engine::CONTENDED_PIXELS_PER_LINE;
 
         e.tick_rendering(memory, framebuffer, None);
 
-        // Same contention as 48K Ferranti (memory + I/O)
-        if contend_window {
-            let contended_addr = memory.is_contended(cpu_addr);
-            // `/MREQT23` — see `UlaEngine::mreq_t23`. Keying off
-            // `!cpu_mreq` alone lets the gate re-arm in `T3`, while the
-            // contended address is still on the bus, and charges a
-            // second full rotation to every M-cycle past `M1`.
-            // `/MREQT23` — see `UlaEngine::mreq_t23`. Keying off
-            // `!cpu_mreq` alone lets the gate re-arm in `T3`, while the
-            // contended address is still on the bus, and charges a
-            // second full rotation to every M-cycle past `M1`.
-            // `/MREQT23` is computed and correct (see `UlaEngine::mreq_t23`)
-            // but **deliberately not wired in here yet**. Enabling it —
-            // swapping `!cpu_mreq` for `!e.mreq_t23` — fixes a real defect:
-            // the gate otherwise re-arms after an access has committed and
-            // over-charges every M-cycle past `M1` by a full 8-T-state
-            // rotation. That change took the ZXSpectrum4.net timing survey
-            // from 34/70 to 37/70.
-            //
-            // It also breaks the floating bus, and the two cannot currently
-            // be satisfied together. The old over-contention was being
-            // compensated by the floating-bus sample lead, and no value of
-            // that lead recovers both oracles once the contention is fixed:
-            // floatspy's self-test passes only at lead 0, where Float48K
-            // reads 14340 against a hardware-measured 14338, and the lead
-            // that makes Float48K exact leaves floatspy red. A third error
-            // in the floating-bus path is being masked, and it is not the
-            // sample lead or the pattern phase — both were tried.
-            //
-            // See `knowledge/decisions/spectrum-contention-vs-floating-bus.md`.
-            let mem_contention = contended_addr && e.gate_arms_this_halfcycle() && !cpu_mreq;
+        // When a wait can happen is an assumption: the TS2068 manual gives no
+        // counts. This is the Ferranti 6C001's window, C2 or C3 high in the
+        // display part of a line (Smith p. 192).
+        //
+        // The count is the one the coming edge belongs to, which on the Ferranti
+        // is `pixel + 1`. The SCLD's fetches are at pixels 4, 6, 8 and 10 of the
+        // cycle and the Ferranti's at 8, 10, 12 and 14, so its count is four more.
+        const COUNT_LEAD: u16 = 4;
+        let count = (phase + 1 + usize::from(COUNT_LEAD)) & 0x0f;
 
-            let io_even_port = (cpu_addr & 1) == 0;
-            // As in `sinclair-ula-7k010e`: the 48K's gate now counts FUSE's
-            // contention lookups instead of holding a level, and this one
-            // deliberately does not, because the Timex has boot and golden
-            // tests and no contention oracle at all. See
-            // `knowledge/decisions/io-contention-is-a-count-not-a-level.md`,
-            // "48K only, deliberately".
-            let io_contention = (cpu_iorq || e.z80_iorq_prev) && io_even_port && e.z80_clock_high;
-
-            let contention = mem_contention || io_contention;
-            e.cpu_clock = !(contention && DELAY_TABLE_48K[(phase + 4) & 0x0f]);
+        // The 256 display counts therefore end before pixel 255, and those of the
+        // next line begin before its pixel 0. `e.pixel` and `e.scan` have advanced
+        // by now, so on the last tick of a line they are already in the next one.
+        let in_display = if e.pixel == 0 {
+            e.scan < ula_engine::CONTENDED_LINES
         } else {
-            e.cpu_clock = true;
-        }
+            contend_window && e.pixel + COUNT_LEAD < ula_engine::CONTENDED_PIXELS_PER_LINE
+        };
+
+        // The clock stops high when the CPU addresses the display file's 16K while
+        // the video logic needs it (TS2068 Technical Manual §2.1.8.2). A port
+        // access doesn't use that RAM, so an active /IORQ is never held. In T1 of
+        // a port access no strobe is active yet and only the address shows, so a
+        // contended one is held there. That is an inference, not in the manual.
+        //
+        // The wait comes before the access has its /MREQ latched, as on the 6C001,
+        // which latches it as the CPU clock rises (Smith Figure 18-15, p. 206).
+        // Only a falling edge can be held, and on that tick `z80_mreq_prev` is
+        // /MREQ as it was at the rising edge before it. The engine's own
+        // `mreq_t23` is not used: it takes /MREQ at the falling edge, so one
+        // access would cancel the wait of the next.
+        let mreq_latched = e.z80_mreq_prev;
+
+        let hold = in_display
+            && DELAY_TABLE_48K[count]
+            && e.gate_arms_this_halfcycle()
+            && memory.is_contended(cpu_addr)
+            && !mreq_latched
+            && !cpu_iorq;
+        e.cpu_clock = !hold;
 
         e.track_z80_clock(cpu_iorq, cpu_mreq, cpu_iorq && (cpu_addr & 1) == 0);
     }
@@ -208,8 +218,7 @@ impl Ula for TimexScld {
 
     /// Bits 7 and 5 read 0. The TS2068 Technical Manual's port map marks
     /// them "Not Used (Set to 0)" on a read of `$FE` (§2.1.13.2, p. 50),
-    /// where a Sinclair ULA leaves them high. FUSE's `$5F` for the Timex
-    /// machines agrees.
+    /// where a Sinclair ULA leaves them high.
     fn read_fe(&self, port: u16, keyboard: &[u8; 8]) -> u8 {
         self.engine.read_fe(port, keyboard) & !0xA0
     }
@@ -288,6 +297,151 @@ mod tests {
         assert_eq!(scld.read_fe(0xFEFE, &z_pressed), 0x5D);
     }
 
+    /// The assumed wait covers counts 4 to 15 of each 16. The SCLD's count is
+    /// five more than the pixel of the tick, so that is pixel -1 to 10, and the
+    /// first wait of a line begins on the last pixel of the line before.
+    #[test]
+    fn a_contended_access_stalls_from_pixel_minus_1_to_10_of_each_cycle() {
+        let stalled = |scan: u16| -> Vec<u16> {
+            let mut fb = vec![0; timing::SCREEN_WIDTH_HIRES * timing::SCREEN_HEIGHT];
+            (0..448)
+                .filter(|&pixel| {
+                    let mut scld = TimexScld::new();
+                    scld.engine.scan = scan;
+                    scld.engine.pixel = pixel;
+                    scld.engine.z80_clock_high = false;
+                    scld.tick(&ContendedMemory, 0x4000, false, false, false, &mut fb);
+                    !scld.cpu_clock_active()
+                })
+                .collect()
+        };
+        let own_line = |pixel: &u16| *pixel < 251 && (*pixel + 5) % 16 >= 4;
+        let display: Vec<u16> = (0..448).filter(own_line).collect();
+
+        assert_eq!(stalled(311), [447], "the line before the display");
+        assert_eq!(stalled(100), [display.clone(), vec![447]].concat());
+        assert_eq!(stalled(191), display, "the last display line");
+        assert_eq!(stalled(192), [], "the bottom border");
+    }
+
+    /// Only `$4000` to `$7FFF` is contended.
+    struct DisplayRam;
+
+    impl MemoryBus for DisplayRam {
+        fn read(&self, _addr: u16) -> u8 {
+            0
+        }
+
+        fn write(&mut self, _addr: u16, _value: u8) {}
+
+        fn is_contended(&self, addr: u16) -> bool {
+            (0x4000..0x8000).contains(&addr)
+        }
+    }
+
+    /// /MREQ and /IORQ, true when active.
+    type Strobes = (bool, bool);
+    const NONE: Strobes = (false, false);
+    const MREQ: Strobes = (true, false);
+    const IORQ: Strobes = (false, true);
+
+    /// The strobes after the rising and the falling edge of each T-state. /IORQ
+    /// falls with the start of T2 and rises halfway through T3, after Tw.
+    const PORT: [[Strobes; 2]; 4] = [[NONE, NONE], [IORQ, IORQ], [IORQ, IORQ], [IORQ, NONE]];
+    const READ: [[Strobes; 2]; 3] = [[NONE, MREQ], [MREQ, MREQ], [MREQ, NONE]];
+
+    /// The waits in each T-state, for eight arrivals one T-state apart.
+    ///
+    /// The wait covers pixels 63 to 74 on display line 100. For arrival 0, T1
+    /// rises at pixel 62 and would fall at 63, so it can wait 12 pixels, or 6
+    /// T-states. Each later arrival waits one less.
+    fn waits_by_arrival(addr: u16, t_states: &[[Strobes; 2]]) -> Vec<Vec<u32>> {
+        let mut fb = vec![0; timing::SCREEN_WIDTH_HIRES * timing::SCREEN_HEIGHT];
+        (0..8)
+            .map(|arrival| {
+                let mut scld = TimexScld::new();
+                scld.engine.scan = 100;
+                scld.engine.pixel = 62 + 2 * arrival;
+                let mut tick = |bus: u16, (mreq, iorq): Strobes| {
+                    scld.tick(&DisplayRam, bus, mreq, iorq, false, &mut fb);
+                    scld.cpu_clock_active()
+                };
+                let (mut bus, mut strobes) = (0, NONE);
+                t_states
+                    .iter()
+                    .map(|&[after_rise, after_fall]| {
+                        assert!(tick(bus, strobes), "a low clock is never held");
+                        (bus, strobes) = (addr, after_rise);
+                        let mut held = 0;
+                        while !tick(bus, strobes) {
+                            held += 1;
+                            assert!(held < 32, "the clock was never released");
+                        }
+                        strobes = after_fall;
+                        assert_eq!(held % 2, 0, "waits are whole T-states");
+                        held / 2
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The clock stops for a CPU access to the display RAM (TS2068 Technical
+    /// Manual §2.1.8.2). The second read shows that the first doesn't cancel its
+    /// wait: it starts 3 T-states after the first is released.
+    #[test]
+    fn each_contended_read_waits_in_t1() {
+        let two_reads = [READ, READ].concat();
+        assert_eq!(
+            waits_by_arrival(0x4000, &two_reads),
+            [
+                [6, 0, 0, 5, 0, 0],
+                [5, 0, 0, 5, 0, 0],
+                [4, 0, 0, 5, 0, 0],
+                [3, 0, 0, 5, 0, 0],
+                [2, 0, 0, 5, 0, 0],
+                [1, 0, 0, 5, 0, 0],
+                [0, 0, 0, 5, 0, 0],
+                [0, 0, 0, 4, 0, 0],
+            ]
+        );
+        assert_eq!(waits_by_arrival(0x8000, &two_reads), [[0; 6]; 8]);
+    }
+
+    /// Before /IORQ falls, the address alone looks like a memory access, so T1
+    /// waits. That much is an inference. A port access is not an access to the
+    /// display RAM, so T2, Tw and T3 never wait (§2.1.8.2).
+    const T1_ONLY: [[u32; 4]; 8] = [
+        [6, 0, 0, 0],
+        [5, 0, 0, 0],
+        [4, 0, 0, 0],
+        [3, 0, 0, 0],
+        [2, 0, 0, 0],
+        [1, 0, 0, 0],
+        [0, 0, 0, 0],
+        [0, 0, 0, 0],
+    ];
+
+    #[test]
+    fn an_even_port_at_a_contended_address_waits_only_in_t1() {
+        assert_eq!(waits_by_arrival(0x40FE, &PORT), T1_ONLY);
+    }
+
+    #[test]
+    fn an_odd_port_at_a_contended_address_waits_only_in_t1() {
+        assert_eq!(waits_by_arrival(0x40FF, &PORT), T1_ONLY);
+    }
+
+    #[test]
+    fn an_even_port_at_an_uncontended_address_never_waits() {
+        assert_eq!(waits_by_arrival(0x00FE, &PORT), [[0; 4]; 8]);
+    }
+
+    #[test]
+    fn an_odd_port_at_an_uncontended_address_never_waits() {
+        assert_eq!(waits_by_arrival(0x00FF, &PORT), [[0; 4]; 8]);
+    }
+
     struct ContendedMemory;
 
     impl MemoryBus for ContendedMemory {
@@ -324,9 +478,6 @@ mod tests {
     /// once `MREQ` is low again it has no memory of the access — so this
     /// cannot pass vacuously, and it does fail against the old gate.
     #[test]
-    #[ignore = "KNOWN DIVERGENCE: passes only with the MREQT23 latch wired into the gate; \
-                blocked on the floating-bus derivation — see \
-                knowledge/decisions/spectrum-contention-vs-floating-bus.md"]
     fn a_committed_access_suppresses_contention_that_would_otherwise_fire() {
         fn clock_trace(commit: bool) -> Vec<bool> {
             let mut ula = TimexScld::new();
