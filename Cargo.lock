@@ -41,7 +41,7 @@ dependencies = [
 
 [[package]]
 name = "emu198x-timex-scld"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "emu198x-bus-sinclair-zx-spectrum",
  "emu198x-sinclair-zx-spectrum-ula",
