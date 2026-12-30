@@ -1,7 +1,7 @@
 use emu198x_bus_sinclair_zx_spectrum::MemoryBus;
 use emu198x_bus_sinclair_zx_spectrum::Ula;
 use emu198x_bus_sinclair_zx_spectrum::timing::{self, FrameTiming};
-use emu198x_sinclair_zx_spectrum_ula::{self as ula_engine, DELAY_TABLE_48K, UlaEngine};
+use emu198x_sinclair_zx_spectrum_ula::{self as ula_engine, DELAY_TABLE_48K, FreeRun, UlaEngine};
 
 mod snapshot;
 
@@ -125,8 +125,50 @@ impl Default for TimexScld {
     }
 }
 
-impl Ula for TimexScld {
-    fn tick(
+impl TimexScld {
+    /// Advances one half-cycle like [`Ula::tick`], but leaves its drawing
+    /// owed. The clock, interrupt and contention are always up to date.
+    ///
+    /// Call [`Self::settle`] before anything changes screen memory, the border
+    /// or port `$FF`; before anything reads the framebuffer or the floating
+    /// bus; and before `end_frame` or saving a state.
+    #[inline]
+    pub fn tick_owing(
+        &mut self,
+        memory: &dyn MemoryBus,
+        cpu_addr: u16,
+        cpu_mreq: bool,
+        cpu_iorq: bool,
+        cpu_rfsh: bool,
+        framebuffer: &mut [u8],
+    ) {
+        self.step::<true>(memory, cpu_addr, cpu_mreq, cpu_iorq, cpu_rfsh, framebuffer);
+    }
+
+    /// How long the CPU may run without [`Self::tick_owing`], as long as it
+    /// stops at any port, and at a contended address while `contended` is set.
+    #[inline]
+    #[must_use]
+    pub fn free_run(&self) -> FreeRun {
+        // The last tick of a line already looks at the next one.
+        self.engine.free_run(1)
+    }
+
+    /// Lets half-cycles from [`Self::free_run`] pass at once, leaving their
+    /// drawing owed. The strobes are those before the CPU's last half-cycle.
+    #[inline]
+    pub fn pass_unheld(&mut self, half_cycles: u32, cpu_mreq: bool, cpu_iorq: bool) {
+        self.engine.pass_unheld(half_cycles, cpu_mreq, cpu_iorq);
+    }
+
+    /// Draws everything left owed.
+    #[inline]
+    pub fn settle(&mut self, memory: &dyn MemoryBus, framebuffer: &mut [u8]) {
+        self.engine.settle(memory, framebuffer);
+    }
+
+    #[inline]
+    fn step<const OWING: bool>(
         &mut self,
         memory: &dyn MemoryBus,
         cpu_addr: u16,
@@ -149,7 +191,11 @@ impl Ula for TimexScld {
         let contend_window =
             e.scan < ula_engine::CONTENDED_LINES && e.pixel < ula_engine::CONTENDED_PIXELS_PER_LINE;
 
-        e.tick_rendering(memory, framebuffer, None);
+        if OWING {
+            e.count_without_drawing();
+        } else {
+            e.tick_rendering(memory, framebuffer, None);
+        }
 
         // When a wait can happen is an assumption: the TS2068 manual gives no
         // counts. This is the Ferranti 6C001's window, C2 or C3 high in the
@@ -193,6 +239,20 @@ impl Ula for TimexScld {
         e.cpu_clock = !hold;
 
         e.track_z80_clock(cpu_iorq, cpu_mreq, cpu_iorq && (cpu_addr & 1) == 0);
+    }
+}
+
+impl Ula for TimexScld {
+    fn tick(
+        &mut self,
+        memory: &dyn MemoryBus,
+        cpu_addr: u16,
+        cpu_mreq: bool,
+        cpu_iorq: bool,
+        cpu_rfsh: bool,
+        framebuffer: &mut [u8],
+    ) {
+        self.step::<false>(memory, cpu_addr, cpu_mreq, cpu_iorq, cpu_rfsh, framebuffer);
     }
 
     fn cpu_clock_active(&self) -> bool {
